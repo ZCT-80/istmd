@@ -21,3 +21,12 @@ paths:
           description: Veritabanına bağlanıldı
         "503":
           description: Veritabanına ulaşılamıyor
+  /api/v1/stats/trips-by-class:
+    get:
+      operationId: getTripsByClass
+      summary: Trip sayısının ulaşım sınıflarına göre dağılımı
+      responses:
+        "200":
+          description: Sınıf başına trip sayıları
+        "503":
+          description: Veritabanı sorgusu başarısız

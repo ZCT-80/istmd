@@ -50,6 +50,43 @@ def test_health_database_down(client, monkeypatch):
     assert "10.156.0.2" not in response.text
 
 
+def test_trips_by_class_totals_and_cache(client, monkeypatch):
+    rows = [
+        {"class_id": 2, "class_name": "Walk", "trip_count": 3, "dominant_trip_count": 1},
+        {"class_id": 6, "class_name": "Bus", "trip_count": 2, "dominant_trip_count": 2},
+    ]
+    calls = []
+
+    class StatsConnection(FakeConnection):
+        def execute(self, query):
+            calls.append(query)
+            return self
+
+        def fetchone(self):
+            return {"n": 4}
+
+        def fetchall(self):
+            return rows
+
+    monkeypatch.setattr(main, "_stats_cache", None)
+    monkeypatch.setattr(psycopg, "connect", lambda **kwargs: StatsConnection())
+    expected = {"total_trips": 4, "unlabeled_trips": 1, "classes": rows}
+    assert client.get("/api/v1/stats/trips-by-class").json() == expected
+    assert client.get("/api/v1/stats/trips-by-class").json() == expected
+    assert len(calls) == 2  # ikinci istek önbellekten
+
+
+def test_trips_by_class_database_error(client, monkeypatch):
+    def refuse(**kwargs):
+        raise psycopg.OperationalError("connection to 10.156.0.2 refused")
+
+    monkeypatch.setattr(main, "_stats_cache", None)
+    monkeypatch.setattr(psycopg, "connect", refuse)
+    response = client.get("/api/v1/stats/trips-by-class")
+    assert response.status_code == 503
+    assert "10.156.0.2" not in response.text
+
+
 def test_gateway_spec_covers_all_endpoints():
     spec = yaml.safe_load((Path(main.__file__).parent / "openapi.yaml").read_text("utf-8"))
     methods = {"get", "post", "put", "patch", "delete"}
