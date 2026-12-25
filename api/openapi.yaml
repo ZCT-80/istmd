@@ -1,0 +1,23 @@
+# API Gateway tanımı. API Gateway'in OpenAPI 2.0 biçimi kullanılır.
+# Yeni bir endpoint main.py'ye eklenince buraya da eklenmelidir; test bunu denetler.
+# BACKEND_URL yerine deploy sırasında Cloud Run adresi yazılır.
+swagger: "2.0"
+info:
+  title: TransportSense API
+  version: "1.0.0"
+schemes: [https]
+produces: [application/json]
+x-google-backend:
+  address: BACKEND_URL
+  path_translation: APPEND_PATH_TO_ADDRESS
+  deadline: 60.0
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      summary: API ve veritabanı ayakta mı?
+      responses:
+        "200":
+          description: Veritabanına bağlanıldı
+        "503":
+          description: Veritabanına ulaşılamıyor
