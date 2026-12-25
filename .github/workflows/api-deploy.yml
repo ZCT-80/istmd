@@ -1,0 +1,93 @@
+name: API deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["api/**", ".github/workflows/api-deploy.yml"]
+  pull_request:
+    paths: ["api/**", ".github/workflows/api-deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_ID: bap-tmd
+  REGION: europe-west3          # Cloud Run, veritabanı VM'i ile aynı bölgede
+  GATEWAY_REGION: europe-west1  # API Gateway europe-west3'te sunulmuyor
+  SERVICE: istmd-api
+  API_ID: istmd-api
+  GATEWAY_ID: istmd-gw
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t api-test .
+      - name: Testler
+        run: |
+          docker run --rm --user root -v "$PWD:/src" -w /src api-test \
+            sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: api-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: api-deployer@${{ env.PROJECT_ID }}.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+
+      - name: Image oluştur ve yükle
+        run: |
+          IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/api/$SERVICE:$GITHUB_SHA"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" api
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      # Servis herkese açılmaz; yalnızca gateway'in servis hesabı çağırabilir.
+      - name: Cloud Run'a deploy et
+        run: |
+          gcloud run deploy "$SERVICE" --quiet \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --service-account "api-runtime@$PROJECT_ID.iam.gserviceaccount.com" \
+            --network default --subnet api-run --vpc-egress private-ranges-only \
+            --set-env-vars "DB_HOST=10.156.0.2,DB_NAME=istmd,DB_USER=reader" \
+            --set-secrets "DB_PASSWORD=api-db-password:latest" \
+            --memory 512Mi --max-instances 2
+
+      - name: API Gateway'i güncelle
+        run: bash api/infra/deploy-gateway.sh
+
+      - name: Health kontrolü
+        run: |
+          HOST=$(gcloud api-gateway gateways describe "$GATEWAY_ID" \
+            --location "$GATEWAY_REGION" --format 'value(defaultHostname)')
+          URL="https://$HOST/api/v1/health"
+          echo "API adresi: https://$HOST" >> "$GITHUB_STEP_SUMMARY"
+          for i in $(seq 1 12); do
+            CODE=$(curl -s -o body.txt -w '%{http_code}' --max-time 70 "$URL" || true)
+            echo "$CODE $(cat body.txt 2>/dev/null)"
+            [ "$CODE" = 200 ] && exit 0
+            sleep 10
+          done
+          exit 1
