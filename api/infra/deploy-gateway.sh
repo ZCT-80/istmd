@@ -11,8 +11,10 @@ sed "s|BACKEND_URL|$BACKEND_URL|" api/openapi.yaml > "$SPEC"
 # yeni config oluşturulmasını önler.
 CONFIG="cfg-$(sha256sum "$SPEC" | cut -c1-12)"
 
-STATE=$(gcloud api-gateway api-configs list --api "$API_ID" \
-  --filter "name~/$CONFIG\$" --format 'value(state)')
+# API Gateway "name~" filtresini kabul etmiyor; liste alınıp burada süzülür.
+CONFIGS=$(gcloud api-gateway api-configs list --api "$API_ID" \
+  --format 'value(name.basename(),state)')
+STATE=$(awk -v id="$CONFIG" '$1 == id { print $2 }' <<< "$CONFIGS")
 if [ "$STATE" != ACTIVE ]; then
   if [ -n "$STATE" ]; then
     gcloud api-gateway api-configs delete "$CONFIG" --api "$API_ID" --quiet
@@ -22,11 +24,12 @@ if [ "$STATE" != ACTIVE ]; then
     --backend-auth-service-account "api-gateway@$PROJECT_ID.iam.gserviceaccount.com"
 fi
 
-CURRENT=$(gcloud api-gateway gateways list --location "$GATEWAY_REGION" \
-  --filter "name~/$GATEWAY_ID\$" --format 'value(apiConfig)')
+GATEWAYS=$(gcloud api-gateway gateways list --location "$GATEWAY_REGION" \
+  --format 'value(name.basename(),apiConfig.basename())')
+CURRENT=$(awk -v id="$GATEWAY_ID" '$1 == id { print $2 }' <<< "$GATEWAYS")
 if [ -z "$CURRENT" ]; then
   ACTION=create
-elif [ "${CURRENT##*/}" != "$CONFIG" ]; then
+elif [ "$CURRENT" != "$CONFIG" ]; then
   ACTION=update
 else
   echo "Gateway zaten güncel: $CONFIG"
